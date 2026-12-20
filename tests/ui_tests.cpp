@@ -15,6 +15,33 @@ void pump() {
 void frames(int count=2) {
     for(int index=0;index<count;++index){pump();renderWindows();Sleep(18);}
 }
+void checkCapsuleDrag() {
+    RECT start{};
+    check(GetWindowRect(compactWindow,&start),"read initial capsule position");
+    SendMessageW(compactWindow,WM_ENTERSIZEMOVE,0,0);
+    RECT target=start;
+    OffsetRect(&target,48,32);
+    check(SetWindowPos(compactWindow,nullptr,target.left,target.top,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE),
+        "move capsule away from saved position");
+    check(SetTimer(mainWindow,1,250,nullptr)!=0,"start foreground refresh during drag");
+    MSG tick{};
+    check(GetMessageW(&tick,mainWindow,WM_TIMER,WM_TIMER)>0 && tick.wParam==1,"receive foreground timer during drag");
+    DispatchMessageW(&tick);
+    KillTimer(mainWindow,1);
+    RECT current{};
+    check(GetWindowRect(compactWindow,&current) && EqualRect(&current,&target),"timer preserves capsule position during drag");
+    SendMessageW(mainWindow,ForegroundMessage,0,0);
+    check(GetWindowRect(compactWindow,&current) && EqualRect(&current,&target),"foreground change preserves capsule position during drag");
+    check(state.capsuleX==start.left && state.capsuleY==start.top,"keep saved coordinates until drag ends");
+    SendMessageW(compactWindow,WM_EXITSIZEMOVE,0,0);
+    State saved; saved.load(dataFile);
+    check(saved.capsuleX==target.left && saved.capsuleY==target.top,"save final capsule position");
+    SendMessageW(mainWindow,ShowRequest,0,0);
+    check(SetWindowPos(compactWindow,nullptr,start.left,start.top,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE),
+        "move hidden capsule before restoring saved position");
+    command(CollapseFirstId);
+    check(GetWindowRect(compactWindow,&current) && EqualRect(&current,&target),"restore capsule at drag destination");
+}
 void rightClick(ImVec2 position,HWND window=mainWindow) {
     auto point=MAKELPARAM(static_cast<int>(position.x),static_cast<int>(position.y));
     SendMessageW(window,WM_MOUSEMOVE,0,point);
@@ -249,6 +276,7 @@ int main(int argc,char** argv) {
     for(int mode=0;mode<4;++mode) {
         command(CollapseFirstId+mode);frames();bool floating=mode<2;
         check(manuallyHidden && !IsWindowVisible(mainWindow) && IsWindowVisible(compactWindow)==floating,"collapse mode visibility");
+        if(state.collapseMode==CollapseMode::Capsule)checkCapsuleDrag();
         automaticallyHidden=true;applyVisibility();check(!IsWindowVisible(compactWindow) && !IsWindowVisible(mainWindow),"automatic hiding overrides custom UI");
         automaticallyHidden=false;applyVisibility();check(IsWindowVisible(compactWindow)==floating,"restore selected collapse mode");
         SendMessageW(mainWindow,ShowRequest,0,0);frames();check(!manuallyHidden && IsWindowVisible(mainWindow),"expand complete custom UI");

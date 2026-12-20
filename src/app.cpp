@@ -45,6 +45,7 @@ UINT taskbarCreated;
 State state;
 std::filesystem::path dataFile;
 bool manuallyHidden=false,automaticallyHidden=false,ready=false,applyingVisibility=false,rendering=false;
+bool compactMoving=false;
 int compactDpi=96,activeView=0;
 ULONGLONG transitionStarted=0,nextNotice=0;
 double navigationPosition=0,navigationFrom=0;
@@ -666,7 +667,7 @@ void applyVisibility() {
     else if(compactWindow && IsWindowVisible(compactWindow)){compactTooltip.hide();ShowWindow(compactWindow,SW_HIDE);}
     syncTaskbarPanel(taskbar);if(taskbar && taskbarPanelWindow() && !followCurrentDesktop({taskbarPanelWindow()}))syncTaskbarPanel(false);
     auto info=state.compactInfo(nowSeconds());if(compactDetails!=info.details){compactDetails=info.details;SetWindowTextW(compactWindow,compactDetails.c_str());InvalidateRect(compactWindow,nullptr,FALSE);}
-    if(compact){RECT rect{};GetWindowRect(compactWindow,&rect);compactTooltip.update(compactWindow,compactDetails,rect,state.theme,state.fontPercent);}
+    if(compact && !compactMoving){RECT rect{};GetWindowRect(compactWindow,&rect);compactTooltip.update(compactWindow,compactDetails,rect,state.theme,state.fontPercent);}
     updateTray();bool next=std::ranges::any_of(appWindows,[](HWND window){return window && IsWindowVisible(window);});
     if(next!=rendering){rendering=next;if(next)require(SetTimer(mainWindow,2,16,nullptr)!=0,L"无法启动界面绘制。");else KillTimer(mainWindow,2);}
     applyingVisibility=false;
@@ -712,7 +713,7 @@ void compactFonts() {
     compactSmallFont=CreateFontW(-MulDiv(cp(11),state.fontPercent,100),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");require(compactFont && compactSmallFont,L"无法创建收起界面字体。");
 }
 void positionCompact() {
-    if(!compactWindow){return;}
+    if(!compactWindow || compactMoving){return;}
     bool bar=state.collapseMode==CollapseMode::TopBar;RECT desired{state.capsuleX,state.capsuleY,state.capsuleX+1,state.capsuleY+1};
     HMONITOR monitor=bar || (state.capsuleX==-1 && state.capsuleY==-1)?MonitorFromWindow(mainWindow,MONITOR_DEFAULTTONEAREST):MonitorFromRect(&desired,MONITOR_DEFAULTTONEAREST);MONITORINFO info{sizeof(info)};require(GetMonitorInfoW(monitor,&info),L"无法获取收起窗口的屏幕工作区。");
     int width=(std::min)(cp(bar?720:304),static_cast<int>(info.rcWork.right-info.rcWork.left)-cp(16)),height=cp(bar && width>=cp(480)?46:66);
@@ -737,8 +738,26 @@ LRESULT CALLBACK compactProc(HWND window,UINT message,WPARAM wParam,LPARAM lPara
     case WM_LBUTTONUP:{RECT rect{};GetClientRect(window,&rect);if(GET_X_LPARAM(lParam)>rect.right-cp(35))menu(mainWindow);else if(GET_X_LPARAM(lParam)>rect.right-cp(85))PostMessageW(mainWindow,ShowRequest,0,0);return 0;}
     case WM_LBUTTONDBLCLK:case WM_NCLBUTTONDBLCLK:PostMessageW(mainWindow,ShowRequest,0,0);return 0;
     case WM_CONTEXTMENU:menu(mainWindow);return 0;
-    case WM_EXITSIZEMOVE:{RECT rect{};GetWindowRect(window,&rect);state.capsuleX=rect.left;state.capsuleY=rect.top;positionCompact();save();return 0;}
-    case WM_DPICHANGED:compactDpi=HIWORD(wParam);compactFonts();positionCompact();return 0;
+    case WM_ENTERSIZEMOVE:
+        compactMoving=true;
+        compactTooltip.hide();
+        return 0;
+    case WM_EXITSIZEMOVE:{
+        compactMoving=false;
+        RECT rect{};
+        require(GetWindowRect(window,&rect),L"无法获取胶囊位置。");
+        state.capsuleX=rect.left;state.capsuleY=rect.top;
+        positionCompact();save();return 0;
+    }
+    case WM_DPICHANGED:{
+        compactDpi=HIWORD(wParam);compactFonts();
+        if(compactMoving){
+            const auto& rect=*reinterpret_cast<const RECT*>(lParam);
+            require(SetWindowPos(window,nullptr,rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top,
+                SWP_NOZORDER|SWP_NOACTIVATE),L"无法调整拖动中的胶囊尺寸。");
+        }else positionCompact();
+        return 0;
+    }
     case WM_SIZE:{RECT rect{};GetClientRect(window,&rect);HRGN region=CreateRoundRectRgn(0,0,rect.right+1,rect.bottom+1,cp(24),cp(24));require(region && SetWindowRgn(window,region,TRUE),L"无法设置收起界面形状。");return 0;}
     case WM_PAINT:{PAINTSTRUCT paint{};auto dc=BeginPaint(window,&paint);drawCompact(window,dc);EndPaint(window,&paint);return 0;}
     case WM_PRINTCLIENT:drawCompact(window,reinterpret_cast<HDC>(wParam));return 0;
