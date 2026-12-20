@@ -18,6 +18,14 @@ void frames(int count=2) {
 void checkCapsuleDrag() {
     RECT start{};
     check(GetWindowRect(compactWindow,&start),"read initial capsule position");
+    const auto body=compactBody(compactWindow,true);
+    check(WindowFromPoint({(body.left+body.right)/2,(body.top+body.bottom)/2})==compactWindow,
+        "show the composed capsule immediately on collapse");
+    check(body.right-body.left==cp(304) && body.bottom-body.top==cp(66),"shadow preserves capsule dimensions");
+    check(SendMessageW(compactWindow,WM_NCHITTEST,0,MAKELPARAM(body.left-1,body.top+cp(24)))==HTTRANSPARENT,
+        "shadow excludes mouse input");
+    check(SendMessageW(compactWindow,WM_NCHITTEST,0,MAKELPARAM(body.left+cp(10),body.top+cp(24)))==HTCLIENT,
+        "capsule accepts mouse input");
     SendMessageW(compactWindow,WM_ENTERSIZEMOVE,0,0);
     RECT target=start;
     OffsetRect(&target,48,32);
@@ -32,10 +40,10 @@ void checkCapsuleDrag() {
     check(GetWindowRect(compactWindow,&current) && EqualRect(&current,&target),"timer preserves capsule position during drag");
     SendMessageW(mainWindow,ForegroundMessage,0,0);
     check(GetWindowRect(compactWindow,&current) && EqualRect(&current,&target),"foreground change preserves capsule position during drag");
-    check(state.capsuleX==start.left && state.capsuleY==start.top,"keep saved coordinates until drag ends");
+    check(state.capsuleX==body.left && state.capsuleY==body.top,"keep saved coordinates until drag ends");
     SendMessageW(compactWindow,WM_EXITSIZEMOVE,0,0);
     State saved; saved.load(dataFile);
-    check(saved.capsuleX==target.left && saved.capsuleY==target.top,"save final capsule position");
+    check(saved.capsuleX==body.left+48 && saved.capsuleY==body.top+32,"save final capsule position without shadow padding");
     SendMessageW(mainWindow,ShowRequest,0,0);
     check(SetWindowPos(compactWindow,nullptr,start.left,start.top,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE),
         "move hidden capsule before restoring saved position");
@@ -105,10 +113,21 @@ void noNativeControls(HWND window) {
     check(count==0,"no visible native child controls");
     check(GetMenu(window)==nullptr,"no native menu bar");
 }
-void snapshot(HWND window,const std::wstring& name) {
+void snapshot(HWND window,const std::wstring& name,COLORREF background=RGB(255,255,255)) {
     RECT rect{};GetClientRect(window,&rect);HDC screen=GetDC(window),dc=CreateCompatibleDC(screen);
     HBITMAP bitmap=CreateCompatibleBitmap(screen,rect.right,rect.bottom);auto previous=SelectObject(dc,bitmap);
-    SendMessageW(window,WM_PRINTCLIENT,reinterpret_cast<WPARAM>(dc),PRF_CLIENT);SelectObject(dc,previous);
+    fill(dc,rect,background);
+    SendMessageW(window,WM_PRINTCLIENT,reinterpret_cast<WPARAM>(dc),PRF_CLIENT);
+    if(window==compactWindow && state.collapseMode==CollapseMode::Capsule){
+        const auto body=compactBody(window,false);
+        int x=rect.right/2;
+        auto nearEdge=GetRValue(GetPixel(dc,x,body.bottom));
+        auto farEdge=GetRValue(GetPixel(dc,x,body.bottom+cp(8)));
+        check(nearEdge<farEdge && farEdge<GetRValue(background),"capsule shadow fades into background");
+        check(GetPixel(dc,0,0)==background,"capsule shadow has transparent outer corners");
+        check(GetPixel(dc,x,body.top+cp(3))==themePalette(state.theme).surface,"capsule surface stays opaque");
+    }
+    SelectObject(dc,previous);
     UINT count=0,size=0;Gdiplus::GetImageEncodersSize(&count,&size);std::vector<BYTE> storage(size);auto encoders=reinterpret_cast<Gdiplus::ImageCodecInfo*>(storage.data());Gdiplus::GetImageEncoders(count,size,encoders);
     CLSID png{};for(UINT index=0;index<count;++index)if(wcscmp(encoders[index].MimeType,L"image/png")==0)png=encoders[index].Clsid;
     auto destination=std::filesystem::current_path()/L".work"/L"ui-renders"/(name+L".png");
@@ -276,7 +295,16 @@ int main(int argc,char** argv) {
     for(int mode=0;mode<4;++mode) {
         command(CollapseFirstId+mode);frames();bool floating=mode<2;
         check(manuallyHidden && !IsWindowVisible(mainWindow) && IsWindowVisible(compactWindow)==floating,"collapse mode visibility");
-        if(state.collapseMode==CollapseMode::Capsule)checkCapsuleDrag();
+        if(state.collapseMode==CollapseMode::Capsule){
+            checkCapsuleDrag();
+            int originalTheme=state.theme;
+            for(int theme=0;theme<3;++theme){
+                command(ThemeFirstId+theme);frames();
+                snapshot(compactWindow,L"capsule-light-"+std::to_wstring(theme));
+                snapshot(compactWindow,L"capsule-dark-"+std::to_wstring(theme),RGB(48,52,60));
+            }
+            command(ThemeFirstId+originalTheme);
+        }
         automaticallyHidden=true;applyVisibility();check(!IsWindowVisible(compactWindow) && !IsWindowVisible(mainWindow),"automatic hiding overrides custom UI");
         automaticallyHidden=false;applyVisibility();check(IsWindowVisible(compactWindow)==floating,"restore selected collapse mode");
         SendMessageW(mainWindow,ShowRequest,0,0);frames();check(!manuallyHidden && IsWindowVisible(mainWindow),"expand complete custom UI");

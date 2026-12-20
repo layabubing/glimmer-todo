@@ -84,6 +84,14 @@ std::wstring compactDetails,lastTrayTip;
 chrome::Tooltip compactTooltip;
 
 int cp(int value){return MulDiv(value,compactDpi,96);}
+int compactPadding(){return state.collapseMode==CollapseMode::Capsule?cp(20):0;}
+RECT compactBody(HWND window,bool screen) {
+    RECT rect{};
+    require(screen?GetWindowRect(window,&rect):GetClientRect(window,&rect),L"无法获取收起窗口位置。");
+    const int padding=compactPadding();
+    InflateRect(&rect,-padding,-padding);
+    return rect;
+}
 void save(){state.save(dataFile);}
 void evaluateForeground();
 void applyVisibility();
@@ -93,6 +101,7 @@ void openSchedule(uint64_t id=0);
 void openFiles();
 void openImport();
 void compactFonts();
+void renderCompact(HDC destination=nullptr);
 void renderWindows();
 void positionCompact();
 void syncRepeatWindows();
@@ -663,11 +672,19 @@ void applyVisibility() {
     else if(followCurrentDesktop(appWindows)) {
         for(auto window:appWindows)if(window && (!IsWindowVisible(window) || IsIconic(window)))ShowWindow(window,SW_SHOWNOACTIVATE);
     }
-    if(compact){positionCompact();if(followCurrentDesktop({compactWindow}) && !IsWindowVisible(compactWindow))ShowWindow(compactWindow,SW_SHOWNOACTIVATE);}
+    auto info=state.compactInfo(nowSeconds());
+    const bool changed=compactDetails!=info.details;
+    if(changed){compactDetails=info.details;SetWindowTextW(compactWindow,compactDetails.c_str());}
+    if(compact){
+        positionCompact();
+        if(followCurrentDesktop({compactWindow}) && !IsWindowVisible(compactWindow)){
+            renderCompact();
+            ShowWindow(compactWindow,SW_SHOWNOACTIVATE);
+        }else if(changed)renderCompact();
+    }
     else if(compactWindow && IsWindowVisible(compactWindow)){compactTooltip.hide();ShowWindow(compactWindow,SW_HIDE);}
     syncTaskbarPanel(taskbar);if(taskbar && taskbarPanelWindow() && !followCurrentDesktop({taskbarPanelWindow()}))syncTaskbarPanel(false);
-    auto info=state.compactInfo(nowSeconds());if(compactDetails!=info.details){compactDetails=info.details;SetWindowTextW(compactWindow,compactDetails.c_str());InvalidateRect(compactWindow,nullptr,FALSE);}
-    if(compact && !compactMoving){RECT rect{};GetWindowRect(compactWindow,&rect);compactTooltip.update(compactWindow,compactDetails,rect,state.theme,state.fontPercent);}
+    if(compact && !compactMoving)compactTooltip.update(compactWindow,compactDetails,compactBody(compactWindow,true),state.theme,state.fontPercent);
     updateTray();bool next=std::ranges::any_of(appWindows,[](HWND window){return window && IsWindowVisible(window);});
     if(next!=rendering){rendering=next;if(next)require(SetTimer(mainWindow,2,16,nullptr)!=0,L"无法启动界面绘制。");else KillTimer(mainWindow,2);}
     applyingVisibility=false;
@@ -720,10 +737,13 @@ void positionCompact() {
     int x=bar?info.rcWork.left+(info.rcWork.right-info.rcWork.left-width)/2:state.capsuleX,y=bar?info.rcWork.top+cp(6):state.capsuleY;
     if(!bar && state.capsuleX==-1 && state.capsuleY==-1){RECT main{};GetWindowRect(mainWindow,&main);x=main.left;y=main.top;}
     x=std::clamp(x,static_cast<int>(info.rcWork.left),(std::max)(static_cast<int>(info.rcWork.left),static_cast<int>(info.rcWork.right)-width));y=std::clamp(y,static_cast<int>(info.rcWork.top),(std::max)(static_cast<int>(info.rcWork.top),static_cast<int>(info.rcWork.bottom)-height));
-    SetWindowPos(compactWindow,state.topmost?HWND_TOPMOST:HWND_NOTOPMOST,x,y,width,height,SWP_NOACTIVATE);if(!bar){state.capsuleX=x;state.capsuleY=y;}
+    const int padding=compactPadding();
+    require(SetWindowPos(compactWindow,state.topmost?HWND_TOPMOST:HWND_NOTOPMOST,x-padding,y-padding,
+        width+2*padding,height+2*padding,SWP_NOACTIVATE),L"无法设置收起窗口位置。");
+    if(!bar){state.capsuleX=x;state.capsuleY=y;}
 }
-void drawCompact(HWND window,HDC dc) {
-    RECT rect{};GetClientRect(window,&rect);auto c=themePalette(state.theme);fill(dc,rect,c.surface);auto info=state.compactInfo(nowSeconds());
+void drawCompact(HDC dc,RECT rect) {
+    auto c=themePalette(state.theme);fill(dc,rect,c.surface);auto info=state.compactInfo(nowSeconds());
     if(state.collapseMode==CollapseMode::TopBar && rect.right>=cp(480)) {
         label(dc,info.tasks,{cp(16),0,cp(114),rect.bottom},compactFont,c.text);label(dc,info.timer,{cp(120),0,cp(258),rect.bottom},compactFont,state.pomodoro.running?c.accent:c.muted);label(dc,info.schedule,{cp(268),0,rect.right-cp(94),rect.bottom},compactSmallFont,c.muted);
     } else {
@@ -731,11 +751,16 @@ void drawCompact(HWND window,HDC dc) {
     }
     label(dc,L"展开",{rect.right-cp(80),cp(8),rect.right-cp(35),cp(36)},compactSmallFont,c.accent,DT_CENTER|DT_VCENTER|DT_SINGLELINE);label(dc,L"···",{rect.right-cp(34),cp(8),rect.right-cp(8),cp(36)},compactFont,c.muted,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
 }
+void renderCompact(HDC destination) {
+    chrome::paintRoundedWindow(compactWindow,destination,cp(12),compactPadding(),drawCompact);
+}
 LRESULT CALLBACK compactProc(HWND window,UINT message,WPARAM wParam,LPARAM lParam) {
     switch(message) {
     case WM_CREATE:compactWindow=window;compactDpi=static_cast<int>(GetDpiForWindow(window));compactFonts();return 0;
-    case WM_LBUTTONDOWN:{RECT rect{};GetClientRect(window,&rect);if(GET_X_LPARAM(lParam)<rect.right-cp(85) && state.collapseMode==CollapseMode::Capsule){POINT point{};GetCursorPos(&point);SendMessageW(window,WM_NCLBUTTONDOWN,HTCAPTION,MAKELPARAM(point.x,point.y));}return 0;}
-    case WM_LBUTTONUP:{RECT rect{};GetClientRect(window,&rect);if(GET_X_LPARAM(lParam)>rect.right-cp(35))menu(mainWindow);else if(GET_X_LPARAM(lParam)>rect.right-cp(85))PostMessageW(mainWindow,ShowRequest,0,0);return 0;}
+    case WM_NCHITTEST:
+        return chrome::insideRoundedRect(compactBody(window,true),{GET_X_LPARAM(lParam),GET_Y_LPARAM(lParam)},cp(12))?HTCLIENT:HTTRANSPARENT;
+    case WM_LBUTTONDOWN:{auto rect=compactBody(window,false);if(GET_X_LPARAM(lParam)<rect.right-cp(85) && state.collapseMode==CollapseMode::Capsule){POINT point{};GetCursorPos(&point);SendMessageW(window,WM_NCLBUTTONDOWN,HTCAPTION,MAKELPARAM(point.x,point.y));}return 0;}
+    case WM_LBUTTONUP:{auto rect=compactBody(window,false);if(GET_X_LPARAM(lParam)>rect.right-cp(35))menu(mainWindow);else if(GET_X_LPARAM(lParam)>rect.right-cp(85))PostMessageW(mainWindow,ShowRequest,0,0);return 0;}
     case WM_LBUTTONDBLCLK:case WM_NCLBUTTONDBLCLK:PostMessageW(mainWindow,ShowRequest,0,0);return 0;
     case WM_CONTEXTMENU:menu(mainWindow);return 0;
     case WM_ENTERSIZEMOVE:
@@ -744,8 +769,7 @@ LRESULT CALLBACK compactProc(HWND window,UINT message,WPARAM wParam,LPARAM lPara
         return 0;
     case WM_EXITSIZEMOVE:{
         compactMoving=false;
-        RECT rect{};
-        require(GetWindowRect(window,&rect),L"无法获取胶囊位置。");
+        auto rect=compactBody(window,true);
         state.capsuleX=rect.left;state.capsuleY=rect.top;
         positionCompact();save();return 0;
     }
@@ -758,9 +782,8 @@ LRESULT CALLBACK compactProc(HWND window,UINT message,WPARAM wParam,LPARAM lPara
         }else positionCompact();
         return 0;
     }
-    case WM_SIZE:{RECT rect{};GetClientRect(window,&rect);HRGN region=CreateRoundRectRgn(0,0,rect.right+1,rect.bottom+1,cp(24),cp(24));require(region && SetWindowRgn(window,region,TRUE),L"无法设置收起界面形状。");return 0;}
-    case WM_PAINT:{PAINTSTRUCT paint{};auto dc=BeginPaint(window,&paint);drawCompact(window,dc);EndPaint(window,&paint);return 0;}
-    case WM_PRINTCLIENT:drawCompact(window,reinterpret_cast<HDC>(wParam));return 0;
+    case WM_SIZE:if(wParam!=SIZE_MINIMIZED && IsWindowVisible(window))renderCompact();return 0;
+    case WM_PRINTCLIENT:renderCompact(reinterpret_cast<HDC>(wParam));return 0;
     case WM_ERASEBKGND:return 1;
     case WM_CLOSE:PostMessageW(mainWindow,ShowRequest,0,0);return 0;
     case WM_DESTROY:compactTooltip.destroy();for(auto font:{compactFont,compactSmallFont})if(font)DeleteObject(font);compactFont=compactSmallFont=nullptr;compactWindow=nullptr;return 0;
@@ -855,9 +878,9 @@ void openFiles() {
     filePicker->OpenDialog("SelectExecutable","选择程序文件","可执行程序{.exe}",config);ShowWindow(fileDialog,SW_SHOW);SetForegroundWindow(fileDialog);applyVisibility();
 }
 void command(int id,WindowKind kind) {
-    if(id>=FontFirstId && id<FontFirstId+static_cast<int>(std::size(FontPercentages))){state.fontPercent=FontPercentages[id-FontFirstId];compactFonts();InvalidateRect(compactWindow,nullptr,FALSE);save();return;}
+    if(id>=FontFirstId && id<FontFirstId+static_cast<int>(std::size(FontPercentages))){state.fontPercent=FontPercentages[id-FontFirstId];compactFonts();if(IsWindowVisible(compactWindow))renderCompact();save();return;}
     if(id>=ViewFirstId && id<ViewFirstId+3){selectView(id-ViewFirstId);return;}
-    if(id>=ThemeFirstId && id<ThemeFirstId+3){state.theme=id-ThemeFirstId;save();InvalidateRect(compactWindow,nullptr,FALSE);return;}
+    if(id>=ThemeFirstId && id<ThemeFirstId+3){state.theme=id-ThemeFirstId;save();if(IsWindowVisible(compactWindow))renderCompact();return;}
     if(id>=CollapseFirstId && id<CollapseFirstId+4){state.collapseMode=static_cast<CollapseMode>(id-CollapseFirstId);manuallyHidden=true;save();evaluateForeground();return;}
     if(id>=700 && id<704){state.collapseMode=static_cast<CollapseMode>(id-700);save();return;}
     if(id>=800 && id<800+static_cast<int>(state.rules.size())){state.rules.erase(state.rules.begin()+id-800);save();evaluateForeground();return;}
@@ -974,7 +997,7 @@ void registerWindows() {
 void initializeWindows() {
     chrome::initialize(instance);ui::initialize();appIcon=createIcon();registerWindows();createWindow(WindowKind::Main,L"FloatingTodoMain",L"浮光待办",state.width,state.height);
     initializeTaskbarPanel(instance,mainWindow,state,ShowRequest,TaskbarMenuRequest);RECT rect{};GetWindowRect(mainWindow,&rect);
-    require(CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,L"FloatingTodoCompact",L"浮光待办 · 收起",WS_POPUP,rect.left,rect.top,304,66,nullptr,nullptr,instance,nullptr)!=nullptr,L"无法创建收起界面。");
+    require(CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_LAYERED,L"FloatingTodoCompact",L"浮光待办 · 收起",WS_POPUP,rect.left,rect.top,304,66,nullptr,nullptr,instance,nullptr)!=nullptr,L"无法创建收起界面。");
     focusMinutes=state.pomodoro.focusMinutes;shortMinutes=state.pomodoro.shortMinutes;longMinutes=state.pomodoro.longMinutes;
 }
 }

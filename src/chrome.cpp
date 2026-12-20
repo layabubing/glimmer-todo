@@ -3,6 +3,7 @@
 #include "theme.hpp"
 #include <windowsx.h>
 #include <algorithm>
+#include <cmath>
 
 namespace chrome {
 namespace {
@@ -12,6 +13,11 @@ std::vector<MenuItem> rows;
 int popupTheme=0,popupDpi=96,popupFontPercent=100,highlight=-1;
 
 int scaled(int value,int dpi){return MulDiv(value,dpi,96);}
+double edgeDistance(RECT rect,double x,double y,int radius) {
+    double dx=std::max(rect.left+radius-x,x-rect.right+radius);
+    double dy=std::max(rect.top+radius-y,y-rect.bottom+radius);
+    return (dx>0 && dy>0?std::sqrt(dx*dx+dy*dy):std::max(dx,dy))-radius;
+}
 void fill(HDC dc,RECT rect,COLORREF color){auto brush=CreateSolidBrush(color);FillRect(dc,&rect,brush);DeleteObject(brush);}
 void label(HDC dc,const std::wstring& text,RECT rect,int dpi,COLORREF color,UINT flags,int fontPercent) {
     auto font=CreateFontW(-MulDiv(scaled(12,dpi),fontPercent,100),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");
@@ -68,6 +74,57 @@ LRESULT CALLBACK menuProc(HWND window,UINT message,WPARAM wParam,LPARAM lParam) 
     if(message==WM_ERASEBKGND)return 1;
     return DefWindowProcW(window,message,wParam,lParam);
 }
+}
+
+bool insideRoundedRect(RECT rect,POINT point,int radius) {
+    return edgeDistance(rect,point.x+0.5,point.y+0.5,radius)<=0;
+}
+
+void paintRoundedWindow(HWND window,HDC destination,int radius,int padding,void (*paint)(HDC,RECT)) {
+    RECT bounds{};
+    require(GetClientRect(window,&bounds),L"无法获取收起窗口尺寸。");
+    const int width=bounds.right,height=bounds.bottom;
+    RECT body=bounds;
+    InflateRect(&body,-padding,-padding);
+    BITMAPINFO info{};
+    info.bmiHeader={sizeof(BITMAPINFOHEADER),width,-height,1,32,BI_RGB};
+    HDC dc=CreateCompatibleDC(nullptr);
+    void* bits=nullptr;
+    auto bitmap=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&bits,nullptr,0);
+    require(dc && bitmap && bits,L"无法创建收起窗口位图。");
+    auto old=SelectObject(dc,bitmap);
+    require(old && SetViewportOrgEx(dc,padding,padding,nullptr),L"无法设置收起窗口绘制区域。");
+    paint(dc,{0,0,width-2*padding,height-2*padding});
+    SetViewportOrgEx(dc,0,0,nullptr);
+    GdiFlush();
+
+    // GDI 绘制正文后，补全圆角和阴影的预乘透明度。
+    auto pixels=static_cast<DWORD*>(bits);
+    const double scale=GetDpiForWindow(window)/96.0;
+    for(int y=0;y<height;++y)for(int x=0;x<width;++x){
+        auto& pixel=pixels[y*width+x];
+        const double distance=edgeDistance(body,x+0.5,y+0.5,radius);
+        if(distance<=-0.5){pixel|=0xff000000u;continue;}
+        double shadow=0;
+        if(padding){
+            const double offset=edgeDistance(body,x+0.5,y+0.5-3*scale,radius)/scale;
+            shadow=35*std::erfc(offset/8.5)+18*std::erfc(distance/(2.8*scale));
+        }
+        if(distance>=0.5){pixel=static_cast<DWORD>(std::lround(shadow))<<24;continue;}
+        const double coverage=0.5-distance;
+        const DWORD alpha=std::lround(255*coverage+shadow*(1-coverage));
+        const auto channel=[&](int shift){return static_cast<DWORD>(std::lround(((pixel>>shift)&255)*coverage))<<shift;};
+        pixel=(alpha<<24)|channel(16)|channel(8)|channel(0);
+    }
+    BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
+    POINT origin{};
+    SIZE size{width,height};
+    if(destination){
+        require(GdiAlphaBlend(destination,0,0,width,height,dc,0,0,width,height,blend),L"无法输出收起窗口图像。");
+    }else{
+        require(UpdateLayeredWindow(window,nullptr,nullptr,&size,dc,&origin,0,&blend,ULW_ALPHA),L"无法显示收起窗口。");
+    }
+    SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);
 }
 
 void initialize(HINSTANCE instance) {

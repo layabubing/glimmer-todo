@@ -9,6 +9,8 @@ void initialize(HINSTANCE instance);
 void menu(HWND target,POINT point,const std::vector<MenuItem>& items,int theme,int fontPercent=100);
 void closeMenu();
 HWND menuWindow();
+void paintRoundedWindow(HWND window,HDC destination,int radius,int padding,void (*paint)(HDC,RECT));
+bool insideRoundedRect(RECT rect,POINT point,int radius);
 
 class Tooltip {
 public:
